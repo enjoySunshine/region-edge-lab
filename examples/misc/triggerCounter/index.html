@@ -1,0 +1,294 @@
+<html lang="en">
+	<head>
+		<title>Yuka | Trigger Counter</title>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+		<link rel="stylesheet" type="text/css" href="../../lib/styles.css">
+		<style>
+			button {
+				height: 20px;
+				color: #ffffff;
+				background: transparent;
+				outline: 1px solid #ffffff;
+				border: 0px;
+				cursor: pointer;
+				margin: 0 2px;
+			}
+			button:disabled {
+				opacity: 0.4;
+				cursor: default;
+			}
+			button.active {
+				background: #ffffff;
+				color: #000000;
+			}
+			#counter {
+				position: fixed;
+				color: #ffffff;
+				background: rgba( 0, 0, 0, 0.6 );
+				padding: 2px 6px;
+				font-size: 14px;
+				pointer-events: none;
+				white-space: nowrap;
+			}
+		</style>
+	</head>
+<body>
+
+	<section id="info">
+		<p>
+			Top-down view of a rectangular trigger region (size 4 x 2 x 6, centered at the origin).<br>
+			The trigger counts how often the entity enters and leaves the region. The counters only change
+			on transitions &mdash; repeated updates while standing still have no effect.
+		</p>
+		<p>
+			<button id="btn-run-0" type="button">Run 1: X + Height</button>
+			<button id="btn-run-1" type="button">Run 2: Z</button>
+			<button id="btn-next" type="button">Next Step</button>
+			<button id="btn-reset" type="button">Reset</button>
+		</p>
+		<p id="step"></p>
+	</section>
+
+	<div id="counter"></div>
+
+	<script type="module">
+
+	import * as YUKA from '../../../build/yuka.module.js';
+	import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.109/build/three.module.js';
+
+	import { CounterTrigger } from './src/CounterTrigger.js';
+
+	// the two counting runs, each step lists the expected counter readings
+
+	const runs = [
+		{
+			name: 'Run 1: X + Height',
+			steps: [
+				{ position: [ - 3, 0, 0 ], enter: 0, leave: 0 },
+				{ position: [ - 2, 0, 0 ], enter: 1, leave: 0 },
+				{ position: [ 3, 0, 0 ], enter: 1, leave: 1 },
+				{ position: [ 2, 0, 0 ], enter: 2, leave: 1 },
+				{ position: [ 0, 1.1, 0 ], enter: 2, leave: 2 },
+				{ position: [ 0, 0, 0 ], enter: 3, leave: 2 }
+			]
+		},
+		{
+			name: 'Run 2: Z',
+			steps: [
+				{ position: [ 0, 0, - 4 ], enter: 0, leave: 0 },
+				{ position: [ 0, 0, - 3 ], enter: 1, leave: 0 },
+				{ position: [ 0, 0, - 4 ], enter: 1, leave: 1 }
+			]
+		}
+	];
+
+	let renderer, scene, camera;
+	let entityManager, time, entity, trigger;
+	let entityMesh, heightLine, counterLabel, stepLabel;
+
+	let currentRun = 0;
+	let currentStep = 0;
+
+	init();
+	animate();
+
+	function init() {
+
+		scene = new THREE.Scene();
+
+		const frustumSize = 11;
+		const aspect = window.innerWidth / window.innerHeight;
+
+		camera = new THREE.OrthographicCamera( - frustumSize * aspect / 2, frustumSize * aspect / 2, frustumSize / 2, - frustumSize / 2, 1, 100 );
+		camera.position.set( 0, 10, 0 );
+		camera.up.set( 0, 0, - 1 );
+		camera.lookAt( 0, 0, 0 );
+
+		camera.userData.frustumSize = frustumSize;
+
+		// the entity is visualized as a simple point (dot)
+
+		const entityGeometry = new THREE.CircleBufferGeometry( 0.15, 32 );
+		entityGeometry.rotateX( - Math.PI * 0.5 );
+		const entityMaterial = new THREE.MeshBasicMaterial( { color: 0xff0000 } );
+
+		entityMesh = new THREE.Mesh( entityGeometry, entityMaterial );
+		scene.add( entityMesh );
+
+		// a vertical line makes the height of the entity visible from above
+
+		const lineGeometry = new THREE.BufferGeometry();
+		lineGeometry.addAttribute( 'position', new THREE.BufferAttribute( new Float32Array( 6 ), 3 ) );
+
+		heightLine = new THREE.Line( lineGeometry, new THREE.LineBasicMaterial( { color: 0xffffff } ) );
+		heightLine.frustumCulled = false;
+		scene.add( heightLine );
+
+		const grid = new THREE.GridHelper( 10, 25 );
+		scene.add( grid );
+
+		// game entity setup (the entity is a point, its bounding radius is zero)
+
+		entityManager = new YUKA.EntityManager();
+		time = new YUKA.Time();
+
+		entity = new YUKA.GameEntity();
+		entity.boundingRadius = 0;
+
+		entityManager.add( entity );
+
+		const size = new YUKA.Vector3( 4, 2, 6 );
+		const rectangularTriggerRegion = new YUKA.RectangularTriggerRegion( size );
+
+		trigger = new CounterTrigger( rectangularTriggerRegion );
+		trigger.position.set( 0, 0, 0 );
+
+		entityManager.add( trigger );
+
+		// visualize trigger
+
+		const boxGeometry = new THREE.BoxBufferGeometry( size.x, size.y, size.z );
+		const boxMaterial = new THREE.MeshBasicMaterial( { color: 0x6083c2, wireframe: true } );
+		const triggerMesh = new THREE.Mesh( boxGeometry, boxMaterial );
+		scene.add( triggerMesh );
+
+		// ui
+
+		counterLabel = document.getElementById( 'counter' );
+		stepLabel = document.getElementById( 'step' );
+
+		document.getElementById( 'btn-run-0' ).addEventListener( 'click', function () {
+
+			selectRun( 0 );
+
+		}, false );
+		document.getElementById( 'btn-run-1' ).addEventListener( 'click', function () {
+
+			selectRun( 1 );
+
+		}, false );
+		document.getElementById( 'btn-next' ).addEventListener( 'click', nextStep, false );
+		document.getElementById( 'btn-reset' ).addEventListener( 'click', function () {
+
+			selectRun( currentRun );
+
+		}, false );
+
+		// renderer
+
+		renderer = new THREE.WebGLRenderer( { antialias: true } );
+		renderer.setPixelRatio( window.devicePixelRatio );
+		renderer.setSize( window.innerWidth, window.innerHeight );
+		document.body.appendChild( renderer.domElement );
+
+		//
+
+		window.addEventListener( 'resize', onWindowResize, false );
+
+		selectRun( 0 );
+
+	}
+
+	function selectRun( index ) {
+
+		currentRun = index;
+		currentStep = 0;
+
+		trigger.reset();
+
+		applyStep();
+
+	}
+
+	function nextStep() {
+
+		const steps = runs[ currentRun ].steps;
+
+		if ( currentStep < steps.length - 1 ) {
+
+			currentStep ++;
+			applyStep();
+
+		}
+
+	}
+
+	function applyStep() {
+
+		const step = runs[ currentRun ].steps[ currentStep ];
+
+		entity.position.fromArray( step.position );
+
+		refreshUI();
+
+	}
+
+	function refreshUI() {
+
+		const run = runs[ currentRun ];
+		const step = run.steps[ currentStep ];
+
+		document.getElementById( 'btn-run-0' ).classList.toggle( 'active', currentRun === 0 );
+		document.getElementById( 'btn-run-1' ).classList.toggle( 'active', currentRun === 1 );
+		document.getElementById( 'btn-next' ).disabled = ( currentStep === run.steps.length - 1 );
+
+		stepLabel.textContent = run.name + ' — Step ' + ( currentStep + 1 ) + ' / ' + run.steps.length +
+			' — position (x: ' + step.position[ 0 ] + ', height: ' + step.position[ 1 ] + ', z: ' + step.position[ 2 ] + ')' +
+			' — expected: Enter ' + step.enter + ' / Leave ' + step.leave;
+
+	}
+
+	function onWindowResize() {
+
+		const frustumSize = camera.userData.frustumSize;
+		const aspect = window.innerWidth / window.innerHeight;
+
+		camera.left = - frustumSize * aspect / 2;
+		camera.right = frustumSize * aspect / 2;
+		camera.updateProjectionMatrix();
+
+		renderer.setSize( window.innerWidth, window.innerHeight );
+
+	}
+
+	const projected = new THREE.Vector3();
+
+	function animate() {
+
+		requestAnimationFrame( animate );
+
+		const delta = time.update().getDelta();
+
+		// the simulation updates every frame, even when the entity stands still
+
+		entityManager.update( delta );
+
+		// sync visual representation
+
+		entityMesh.position.copy( entity.position );
+		entityMesh.material.color.set( trigger.region.touching( entity ) ? 0x00ff00 : 0xff0000 );
+
+		const linePositions = heightLine.geometry.attributes.position;
+		linePositions.setXYZ( 0, entity.position.x, 0, entity.position.z );
+		linePositions.setXYZ( 1, entity.position.x, entity.position.y, entity.position.z );
+		linePositions.needsUpdate = true;
+
+		// place the counter label next to the entity
+
+		projected.copy( entity.position ).project( camera );
+
+		const x = ( projected.x * 0.5 + 0.5 ) * window.innerWidth;
+		const y = ( - projected.y * 0.5 + 0.5 ) * window.innerHeight;
+
+		counterLabel.style.transform = 'translate(-50%,-100%) translate(' + x + 'px,' + ( y - 12 ) + 'px)';
+		counterLabel.textContent = 'Enter ' + trigger.enterCount + ' / Leave ' + trigger.leaveCount;
+
+		renderer.render( scene, camera );
+
+	}
+
+	</script>
+
+</body>
+</html>
